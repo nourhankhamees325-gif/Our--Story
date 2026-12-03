@@ -922,7 +922,7 @@
           </div>
           <div class="rounded-2xl border border-warmBorder bg-espresso/70 p-4 space-y-2">
             <p class="text-sm font-semibold text-cream">Notifications</p>
-            <p class="text-xs text-mutedSand">Receive a browser notification when your partner adds a new memory while the site is open.</p>
+            <p class="text-xs text-mutedSand">Get a small alert for new memories and heart messages while Our Story is open or running in the background. If it is fully closed, recent alerts appear when you open it again.</p>
             <button type="button" onclick="enableNotifications()" class="px-4 py-2.5 rounded-xl bg-cocoaLight border border-warmBorder text-amberGold text-sm font-semibold">Enable notifications 🔔</button>
           </div>
           <button onclick="applySyncSettings()" class="w-full py-3.5 rounded-2xl bg-amberGold hover:bg-amberHover text-espresso font-bold shadow-glow transition active:scale-[0.99]">
@@ -933,6 +933,13 @@
     </section>
 
   </main>
+
+  <button id="miss-you-bubble" type="button" onclick="sendMissYouPing()" aria-label="Send a little I miss you heart"
+          class="fixed z-40 right-4 sm:right-6 bottom-4 sm:bottom-6 flex items-center gap-2.5 rounded-full border border-amberGold/40 bg-terracotta px-4 py-3 text-cream shadow-seal transition hover:scale-105 active:scale-95"
+          style="bottom:calc(1rem + env(safe-area-inset-bottom));">
+    <span class="text-xl leading-none" aria-hidden="true">💌</span>
+    <span class="text-xs font-bold">وحشتني</span>
+  </button>
 
   <!-- Footer -->
   <footer class="border-t border-warmBorder mt-12 py-7 text-center text-xs text-mutedSand space-y-1.5">
@@ -980,6 +987,9 @@
     let sharedSpaceCode = localStorage.getItem('ourStorySpace') || 'our-forever-story';
     let knownDocumentIds = { chapters: new Set(), specials: new Set(), moments: new Set() };
     let firstSnapshotHandled = { chapters: false, specials: false, moments: false };
+    let knownHeartPingIds = new Set();
+    let firstHeartPingSnapshotHandled = false;
+    let notificationRegistrationPromise = null;
     let activeListeners = [];
     let currentPage = 'dashboard';
 
@@ -1932,18 +1942,84 @@
 
     window.enableNotifications = async function() {
       if (!('Notification' in window)) { showToast('This browser does not support notifications.', 'error'); return; }
-      const permission = await Notification.requestPermission();
-      showToast(permission === 'granted' ? 'Notifications are enabled for new memories 🔔' : 'Allow notifications in your browser settings.', permission === 'granted' ? 'success' : 'error');
+      if (!window.isSecureContext) { showToast('Open the secure https site to enable notifications.', 'error'); return; }
+      try {
+        const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
+        if (permission === 'granted') {
+          await ensureNotificationServiceWorker();
+          showToast('Notifications are enabled for new memories and hearts 🔔', 'success');
+          showBrowserNotification('Notifications are on 🤍', 'You’ll get a small alert for new memories and hearts.', 'settings');
+        }
+        else if (permission === 'denied') showToast('Notifications are blocked. Allow them in this site’s browser settings.', 'error');
+        else showToast('Notifications were not enabled. Please try again.', 'error');
+      } catch (err) {
+        console.error('Notification permission failed:', err);
+        showToast('This browser could not enable notifications. Check its site settings.', 'error');
+      }
     };
+
+    function ensureNotificationServiceWorker() {
+      if (!('serviceWorker' in navigator)) return Promise.resolve(null);
+      if (!notificationRegistrationPromise) {
+        notificationRegistrationPromise = navigator.serviceWorker.register('./service-worker.js')
+          .then(registration => navigator.serviceWorker.ready.then(() => registration))
+          .catch(err => { console.warn('Service worker unavailable; using page notifications:', err); return null; });
+      }
+      return notificationRegistrationPromise;
+    }
+
+    async function showBrowserNotification(title, body, page = 'dashboard') {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return;
+      const options = { body, data: { page } };
+      try {
+        const registration = await ensureNotificationServiceWorker();
+        if (registration?.showNotification) {
+          await registration.showNotification(title, options);
+          return;
+        }
+        const notification = new Notification(title, options);
+        notification.onclick = () => { window.focus(); navigateToPage(page); notification.close(); };
+      } catch (err) {
+        console.warn('Could not display a browser notification:', err);
+      }
+    }
+
+    window.sendMissYouPing = async function() {
+      if (!isCloudConnected || !currentUser || !db) {
+        showToast('Sign in to our shared space first, then tap the heart again.', 'error');
+        return;
+      }
+      const button = document.getElementById('miss-you-bubble');
+      try {
+        await set(push(ref(db, `${legacyRoot}/heart_pings`)), {
+          author: partnerRole,
+          message: 'وحشتني ❤️',
+          timestamp: Date.now()
+        });
+        if (button) {
+          button.classList.add('scale-95');
+          setTimeout(() => button.classList.remove('scale-95'), 180);
+        }
+        showToast('بعتّي له قلب صغير بيقوله وحشتني 🤍', 'success');
+      } catch (err) {
+        console.error('Could not send the heart message:', err);
+        showToast('القلب ما اتبعتش. تأكدي إن الاتصال بالموقع شغال.', 'error');
+      }
+    };
+
+    function notifyIncomingHeartPing(ping) {
+      const author = ping.author || 'Your partner';
+      const message = ping.message || 'وحشتني ❤️';
+      showToast(`${author} بعتلك قلب: ${message}`);
+      showBrowserNotification('وصلِك قلب صغير 🤍', message, 'dashboard');
+    }
 
     function notifyPartnerActivity(kind, item) {
       if (item.author === partnerRole) return;
       const label = kind === 'moments' ? 'shared a new moment' : kind === 'chapters' ? 'added to your story' : 'saved a special memory';
       showToast(`${item.author || 'Your partner'} ${label} ❤️`);
-      if ('Notification' in window && Notification.permission === 'granted' && document.visibilityState === 'hidden') {
-        const notification = new Notification('A new memory in Our Story 💌', { body: `${item.author || 'Your partner'} ${label}. Tap to open your shared space.` });
-        notification.onclick = () => { window.focus(); navigateToPage(kind === 'chapters' ? 'dashboard' : kind === 'specials' ? 'special' : 'scrapbook'); notification.close(); };
-      }
+      const page = kind === 'chapters' ? 'dashboard' : kind === 'specials' ? 'special' : 'scrapbook';
+      showBrowserNotification('A new memory in Our Story 💌', `${item.author || 'Your partner'} ${label}. Tap to open your shared space.`, page);
     }
 
     window.deleteEntry = async function(collectionType, docId) {
@@ -2026,6 +2102,8 @@
       activeListeners = [];
       knownDocumentIds = { chapters: new Set(), specials: new Set(), moments: new Set() };
       firstSnapshotHandled = { chapters: false, specials: false, moments: false };
+      knownHeartPingIds = new Set();
+      firstHeartPingSnapshotHandled = false;
       if (!isCloudConnected || !currentUser) return;
 
       const unsubRose = onValue(ref(db, `${legacyRoot}/rose`), (snapshot) => {
@@ -2044,9 +2122,16 @@
           const docs = Object.entries(raw).map(([id, item]) => fromLegacyItem(type, id, item || {}));
           window.__ourStoryDocs = window.__ourStoryDocs || {};
           window.__ourStoryDocs[type] = docs;
-          if (firstSnapshotHandled[type]) {
-            docs.filter(item => !knownDocumentIds[type].has(item.id)).forEach(item => notifyPartnerActivity(type, item));
-          }
+          const seenKey = `ourStoryLastSeen_${currentUser.uid}_${type}`;
+          const lastSeenAt = Number(localStorage.getItem(seenKey) || 0);
+          const firstSnapshot = !firstSnapshotHandled[type];
+          const recentCutoff = lastSeenAt || Date.now() - 24 * 60 * 60 * 1000;
+          docs.filter(item => item.author !== partnerRole
+            && Number(item.createdAt || 0) > recentCutoff
+            && (firstSnapshot || !knownDocumentIds[type].has(item.id)))
+            .forEach(item => notifyPartnerActivity(type, item));
+          const newestTimestamp = docs.reduce((latest, item) => Math.max(latest, Number(item.createdAt || 0)), lastSeenAt);
+          if (newestTimestamp) localStorage.setItem(seenKey, String(newestTimestamp));
           knownDocumentIds[type] = new Set(docs.map(item => item.id));
           firstSnapshotHandled[type] = true;
           if (type === 'chapters') renderChapters(docs);
@@ -2059,7 +2144,24 @@
         bucketItems = Object.entries(snapshot.val() || {}).map(([id, item]) => ({ id, ...item }));
         renderBucketList(bucketItems);
       }, handleSyncError);
-      activeListeners.push(unsubRose, unsubBucket);
+      const unsubHeartPings = onValue(ref(db, `${legacyRoot}/heart_pings`), (snapshot) => {
+        const pings = Object.entries(snapshot.val() || {}).map(([id, ping]) => ({ id, ...ping }));
+        const seenKey = `ourStoryLastHeartPing_${currentUser.uid}`;
+        const lastSeenAt = Number(localStorage.getItem(seenKey) || 0);
+        const firstSnapshot = !firstHeartPingSnapshotHandled;
+        const recentCutoff = lastSeenAt || Date.now() - 24 * 60 * 60 * 1000;
+        const incoming = pings.filter(ping => ping.author !== partnerRole
+          && Number(ping.timestamp || 0) > recentCutoff
+          && (firstSnapshot || !knownHeartPingIds.has(ping.id)))
+          .sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0));
+        incoming.forEach(notifyIncomingHeartPing);
+        const newestTimestamp = pings.reduce((latest, ping) => ping.author !== partnerRole
+          ? Math.max(latest, Number(ping.timestamp || 0)) : latest, lastSeenAt);
+        if (newestTimestamp) localStorage.setItem(seenKey, String(newestTimestamp));
+        knownHeartPingIds = new Set(pings.map(ping => ping.id));
+        firstHeartPingSnapshotHandled = true;
+      }, handleSyncError);
+      activeListeners.push(unsubRose, unsubBucket, unsubHeartPings);
     }
 
     async function bootstrapApp() {
@@ -2098,6 +2200,12 @@
         console.error('Firebase initialization failed:', err);
         document.getElementById('sync-status-label').textContent = 'Offline Mode';
       }
+    }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', event => {
+        if (event.data?.type === 'our-story-navigate' && event.data.page) navigateToPage(event.data.page);
+      });
     }
 
     bootstrapApp();
