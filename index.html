@@ -917,8 +917,8 @@
 
           <div class="rounded-2xl border border-warmBorder bg-espresso/70 p-4 space-y-2">
             <p class="text-sm font-semibold text-cream">Connect both phones</p>
-            <p class="text-xs text-mutedSand">For GitHub Pages, paste the same Firebase web config on both phones. Get it from Firebase Console → Project settings → Your apps.</p>
-            <button type="button" onclick="configureCloudSync()" class="px-4 py-2.5 rounded-xl bg-cocoaLight border border-warmBorder text-cream text-sm font-semibold">Set up cloud sync</button>
+            <p class="text-xs text-mutedSand">This site already uses your original shared Firebase database. Sign in on both phones with one of the two approved Google accounts.</p>
+            <button type="button" onclick="configureCloudSync()" class="px-4 py-2.5 rounded-xl bg-cocoaLight border border-warmBorder text-cream text-sm font-semibold">Reconnect to our shared database</button>
           </div>
           <div class="rounded-2xl border border-warmBorder bg-espresso/70 p-4 space-y-2">
             <p class="text-sm font-semibold text-cream">Notifications</p>
@@ -950,6 +950,9 @@
     // 1. STATE & FIREBASE CONFIGURATION
     // ==========================================
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'our-story-couple-app';
+    // Public Firebase Web config for the original shared Realtime Database.
+    // Access is enforced by Firebase rules and Google sign-in.
+    const firebaseConfig = {"apiKey":"AIzaSyDmTBbZF-rK9v6j1oD2ZmDHsb45bXxT0vg","authDomain":"our-story-59493.firebaseapp.com","databaseURL":"https://our-story-59493-default-rtdb.firebaseio.com","projectId":"our-story-59493","storageBucket":"our-story-59493.firebasestorage.app","messagingSenderId":"616500895991","appId":"1:616500895991:web:3442ba38c2c3463d76f3f2"};
     let db = null;
     const legacyRoot = 'our_story_sanctuary';
     const legacyNodes = { chapters: 'chapters', specials: 'special_memories', moments: 'scrapbook' };
@@ -1828,20 +1831,15 @@
     };
 
     window.configureCloudSync = function() {
-      const example = '{\n  "apiKey": "...",\n  "authDomain": "your-project.firebaseapp.com",\n  "projectId": "your-project-id",\n  "appId": "..."\n}';
-      const raw = prompt('Paste your Firebase Web App config JSON. Use the same Firebase project on both phones:', localStorage.getItem('ourStoryFirebaseConfig') || example);
-      if (raw === null) return;
-      try {
-        const config = JSON.parse(raw);
-        if (!config.apiKey || !config.projectId || !config.appId) throw new Error('Missing required fields');
-        localStorage.setItem('ourStoryFirebaseConfig', JSON.stringify(config));
-        showToast('Firebase config saved. Reloading to connect both phones…');
-        setTimeout(() => location.reload(), 700);
-      } catch (e) { showToast('That config is not valid JSON or is missing apiKey, projectId, or appId.', 'error'); }
+      if (auth && !currentUser) {
+        window.signInWithGoogle();
+        return;
+      }
+      showToast('This site is linked to your original shared Firebase database 🤍');
     };
 
     window.signInWithGoogle = async function() {
-      if (!auth) { showToast('Set up Firebase on this device first.', 'error'); return; }
+      if (!auth) { showToast('Firebase is still starting. Refresh the page and try again.', 'error'); return; }
       try { await signInWithRedirect(auth, new GoogleAuthProvider()); }
       catch (err) { console.error('Google sign-in failed:', err); showToast('Could not start Google sign-in. Try again.', 'error'); }
     };
@@ -1995,8 +1993,7 @@
       renderSpontaneousMoments(fallbackStore.moments);
 
       try {
-        const savedConfig = localStorage.getItem('ourStoryFirebaseConfig');
-        const config = savedConfig ? JSON.parse(savedConfig) : ((typeof __firebase_config !== 'undefined' && __firebase_config) ? JSON.parse(__firebase_config) : null);
+        const config = firebaseConfig;
         if (config && config.apiKey && config.projectId) {
           const app = initializeApp(config);
           auth = getAuth(app);
