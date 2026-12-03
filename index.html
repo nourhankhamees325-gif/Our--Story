@@ -943,7 +943,7 @@
   <!-- Firebase & App Logic -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-    import { getAuth, GoogleAuthProvider, signInWithRedirect, getRedirectResult } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
     import { getDatabase, ref, push, set, update, remove, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-database.js";
 
     // ==========================================
@@ -974,6 +974,7 @@
     let auth = null;
     let currentUser = null;
     let isCloudConnected = false;
+    let connectedUserUid = '';
 
     let partnerRole = localStorage.getItem('ourStoryRole') || 'Her'; // 'Her' or 'Him'
     let sharedSpaceCode = localStorage.getItem('ourStorySpace') || 'our-forever-story';
@@ -1327,11 +1328,26 @@
           const result = await runTransaction(streakRef, (latest) => {
             latest = latest || {};
             const todayKey = getTodayKey(); const yesterdayKey = getYesterdayKey();
-            const count = latest.lastDate === todayKey ? (latest.streak || 1) : (latest.lastDate === yesterdayKey ? (latest.streak || 0) + 1 : 1);
-            return { ...latest, streak: count, lastDate: todayKey, wateredBy: partnerRole, updatedAt: Date.now() };
+            const previousDate = latest.lastDate || latest.lastWateredDate || '';
+            const previousCount = Number(latest.streak ?? latest.count ?? 0);
+            const count = previousDate === todayKey ? Math.max(1, previousCount) : (previousDate === yesterdayKey ? previousCount + 1 : 1);
+            return {
+              ...latest,
+              streak: count,
+              lastDate: todayKey,
+              wateredBy: partnerRole,
+              count,
+              lastWateredDate: todayKey,
+              lastWateredBy: partnerRole,
+              updatedAt: Date.now()
+            };
           });
           const latest = result.snapshot.val() || {};
-          streakData = { count: latest.streak || 0, lastWateredDate: latest.lastDate || '', lastWateredBy: latest.wateredBy || 'Her' };
+          streakData = {
+            count: Number(latest.streak ?? latest.count ?? 0),
+            lastWateredDate: latest.lastDate || latest.lastWateredDate || '',
+            lastWateredBy: latest.wateredBy || latest.lastWateredBy || 'Her'
+          };
           refreshStreakUI();
         } catch (err) {
           console.error('Failed to sync streak:', err);
@@ -1838,10 +1854,70 @@
       showToast('This site is linked to your original shared Firebase database 🤍');
     };
 
+    function showSignInError(err) {
+      console.error('Google sign-in failed:', err);
+      const code = err?.code || 'unknown';
+      const status = document.getElementById('sync-status-label');
+      if (status) status.textContent = `Sign-in failed (${code})`;
+      const messages = {
+        'auth/unauthorized-domain': 'This website address is not yet allowed in Firebase Authentication.',
+        'auth/operation-not-allowed': 'Google sign-in is not enabled for this Firebase project.',
+        'auth/popup-blocked': 'The browser blocked the Google sign-in window. Allow pop-ups or open the site in your browser.',
+        'auth/web-storage-unsupported': 'The browser blocked sign-in storage. Open the site in Chrome or Safari directly.',
+        'auth/network-request-failed': 'The network interrupted Google sign-in. Check the connection and try again.'
+      };
+      const message = messages[code] || `Google sign-in failed (${code}).`;
+      const signInStatus = document.getElementById('signin-status');
+      if (signInStatus) {
+        signInStatus.textContent = message;
+        signInStatus.classList.remove('hidden');
+      }
+      showToast(message, 'error');
+    }
+
+    function connectSignedInUser(user) {
+      if (!user) return;
+      const isNewSession = connectedUserUid !== user.uid;
+      currentUser = user;
+      isCloudConnected = true;
+      document.getElementById('sync-status-label').textContent = 'Checking account access…';
+      document.getElementById('btn-google-signin').classList.add('hidden');
+      document.getElementById('signin-status').classList.add('hidden');
+      if (!isNewSession) return;
+      connectedUserUid = user.uid;
+      attachRealtimeListeners();
+      recordDailyActivity();
+    }
+
+    function showSignedOutState() {
+      currentUser = null;
+      isCloudConnected = false;
+      connectedUserUid = '';
+      document.getElementById('sync-status-label').textContent = 'Sign in to sync';
+      document.getElementById('btn-google-signin').classList.remove('hidden');
+      document.getElementById('signin-status').textContent = 'Sign in with one of your two approved Google accounts to open shared memories.';
+      document.getElementById('signin-status').classList.remove('hidden');
+    }
+
     window.signInWithGoogle = async function() {
       if (!auth) { showToast('Firebase is still starting. Refresh the page and try again.', 'error'); return; }
-      try { await signInWithRedirect(auth, new GoogleAuthProvider()); }
-      catch (err) { console.error('Google sign-in failed:', err); showToast('Could not start Google sign-in. Try again.', 'error'); }
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      try {
+        const result = await signInWithPopup(auth, provider);
+        connectSignedInUser(result.user);
+      } catch (err) {
+        if (err?.code === 'auth/popup-blocked') {
+          try {
+            await signInWithRedirect(auth, provider);
+            return;
+          } catch (redirectError) {
+            showSignInError(redirectError);
+            return;
+          }
+        }
+        if (err?.code !== 'auth/popup-closed-by-user') showSignInError(err);
+      }
     };
 
     function handleSyncError(err) {
@@ -1954,7 +2030,11 @@
 
       const unsubRose = onValue(ref(db, `${legacyRoot}/rose`), (snapshot) => {
         const rose = snapshot.val() || {};
-        streakData = { count: rose.streak || 0, lastWateredDate: rose.lastDate || '', lastWateredBy: rose.wateredBy || 'Her' };
+        streakData = {
+          count: Number(rose.streak ?? rose.count ?? 0),
+          lastWateredDate: rose.lastDate || rose.lastWateredDate || '',
+          lastWateredBy: rose.wateredBy || rose.lastWateredBy || 'Her'
+        };
         refreshStreakUI();
       }, handleSyncError);
 
@@ -1998,25 +2078,19 @@
           const app = initializeApp(config);
           auth = getAuth(app);
           db = getDatabase(app);
+          onAuthStateChanged(auth, (user) => {
+            if (user) connectSignedInUser(user);
+            else if (!currentUser) showSignedOutState();
+          }, showSignInError);
           try {
             const redirectResult = await getRedirectResult(auth);
-            currentUser = redirectResult?.user || auth.currentUser;
+            if (redirectResult?.user) connectSignedInUser(redirectResult.user);
+            else if (auth.currentUser) connectSignedInUser(auth.currentUser);
           } catch (authError) {
-            console.error('Google sign-in result error:', authError);
+            showSignInError(authError);
           }
 
-          if (currentUser) {
-            isCloudConnected = true;
-            document.getElementById('sync-status-label').textContent = 'Checking account access…';
-            document.getElementById('btn-google-signin').classList.add('hidden');
-            document.getElementById('signin-status').classList.add('hidden');
-            attachRealtimeListeners();
-            recordDailyActivity();
-          } else {
-            document.getElementById('sync-status-label').textContent = 'Sign in to sync';
-            document.getElementById('btn-google-signin').classList.remove('hidden');
-            document.getElementById('signin-status').classList.remove('hidden');
-          }
+          if (!currentUser) showSignedOutState();
         } else {
           document.getElementById('sync-status-label').textContent = 'Cloud setup needed';
         }
