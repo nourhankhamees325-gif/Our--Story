@@ -320,6 +320,18 @@
           <i data-lucide="chevron-right" class="w-4 h-4 text-mutedSand"></i>
         </button>
 
+        <button onclick="navigateToPage('bucket')" data-nav-page="bucket"
+                class="nav-list-item w-full text-left p-3.5 rounded-2xl border border-warmBorder bg-espresso/60 hover:bg-cocoaLight text-cream flex items-center justify-between transition">
+          <div class="flex items-center gap-3">
+            <span class="text-lg">📝</span>
+            <div>
+              <div class="text-sm font-bold">Our Little Bucket List</div>
+              <div class="text-[11px] text-mutedSand">Things we want to do together</div>
+            </div>
+          </div>
+          <i data-lucide="chevron-right" class="w-4 h-4 text-mutedSand"></i>
+        </button>
+
         <button onclick="navigateToPage('scrapbook')" data-nav-page="scrapbook"
                 class="nav-list-item w-full text-left p-3.5 rounded-2xl border border-warmBorder bg-espresso/60 hover:bg-cocoaLight text-cream flex items-center justify-between transition">
           <div class="flex items-center gap-3">
@@ -839,6 +851,21 @@
       </div>
     </section>
 
+    <section id="page-bucket" class="page-view hidden space-y-6">
+      <div class="bg-cocoa border border-warmBorder rounded-3xl p-5 sm:p-8 space-y-5">
+        <div>
+          <p class="text-[11px] font-bold uppercase tracking-widest text-amberGold">Little plans, big memories</p>
+          <h2 class="font-serif text-3xl font-bold text-cream mt-1">Our Bucket List 📝</h2>
+          <p class="text-sm text-mutedSand mt-2">Add the things you want to do together, then tick them off when they happen.</p>
+        </div>
+        <form onsubmit="addBucketItem(event)" class="flex gap-2">
+          <input id="bucket-item-input" maxlength="180" placeholder="Something fun to do together…" class="min-w-0 flex-1 px-4 py-3 rounded-xl bg-espresso border border-warmBorder text-cream text-sm" />
+          <button class="px-4 py-3 rounded-xl bg-amberGold text-espresso font-bold" aria-label="Add to bucket list">Add</button>
+        </form>
+        <div id="bucket-list" class="space-y-2"></div>
+      </div>
+    </section>
+
     <!-- =================================================================== -->
     <!-- PAGE 5: COUPLE SPACE & SYNC SETTINGS (DEDICATED SETTINGS PAGE)      -->
     <!-- =================================================================== -->
@@ -917,13 +944,30 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, GoogleAuthProvider, signInWithRedirect, getRedirectResult } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, collection, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getDatabase, ref, push, set, update, remove, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-database.js";
 
     // ==========================================
     // 1. STATE & FIREBASE CONFIGURATION
     // ==========================================
     const appId = typeof __app_id !== 'undefined' ? __app_id : 'our-story-couple-app';
     let db = null;
+    const legacyRoot = 'our_story_sanctuary';
+    const legacyNodes = { chapters: 'chapters', specials: 'special_memories', moments: 'scrapbook' };
+    let bucketItems = [];
+
+    function fromLegacyItem(type, id, item = {}) {
+      if (type === 'chapters') return { id, title: item.title || '', date: item.date || 'A New Chapter', body: item.body || '', author: item.author || 'Her', createdAt: item.createdAt || item.timestamp || Date.now() };
+      if (type === 'specials') return { id, title: item.title || '', date: item.date || '', description: item.description || item.desc || '', author: item.author || 'Her', createdAt: item.createdAt || item.timestamp || Date.now() };
+      return { id, text: item.text || item.caption || '', imageData: item.imageData || item.photo || null, audioData: item.audioData || item.audio || null, author: item.author || 'Her', createdAt: item.createdAt || item.timestamp || Date.now() };
+    }
+
+    function toLegacyItem(type, item) {
+      if (type === 'chapters') return { title: item.title || '', date: item.date || '', body: item.body || '', author: item.author || partnerRole, timestamp: item.createdAt || Date.now() };
+      if (type === 'specials') return { title: item.title || '', date: item.date || '', desc: item.description || item.desc || '', author: item.author || partnerRole, timestamp: item.createdAt || Date.now() };
+      return { caption: item.text || item.caption || '', photo: item.imageData || item.photo || null, audio: item.audioData || item.audio || null, author: item.author || partnerRole, timestamp: item.createdAt || Date.now() };
+    }
+
+    function legacyItemRef(type, id) { return ref(db, `${legacyRoot}/${legacyNodes[type]}/${id}`); }
     let auth = null;
     let currentUser = null;
     let isCloudConnected = false;
@@ -1034,7 +1078,7 @@
 
     window.navigateToPage = function(pageKey) {
       currentPage = pageKey;
-      const pages = ['dashboard', 'rose', 'special', 'scrapbook', 'settings'];
+      const pages = ['dashboard', 'rose', 'special', 'bucket', 'scrapbook', 'settings'];
       pages.forEach(p => {
         const el = document.getElementById(`page-${p}`);
         if (el) {
@@ -1276,14 +1320,16 @@
 
       if (isCloudConnected && currentUser) {
         try {
-          const streakRef = doc(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_meta`, 'streak');
-          await runTransaction(db, async (tx) => {
-            const snap = await tx.get(streakRef);
-            const latest = snap.exists() ? snap.data() : streakData;
+          const streakRef = ref(db, `${legacyRoot}/rose`);
+          const result = await runTransaction(streakRef, (latest) => {
+            latest = latest || {};
             const todayKey = getTodayKey(); const yesterdayKey = getYesterdayKey();
-            const count = latest.lastWateredDate === todayKey ? (latest.count || 1) : (latest.lastWateredDate === yesterdayKey ? (latest.count || 0) + 1 : 1);
-            tx.set(streakRef, { count, lastWateredDate: todayKey, lastWateredBy: partnerRole, updatedAt: Date.now() });
+            const count = latest.lastDate === todayKey ? (latest.streak || 1) : (latest.lastDate === yesterdayKey ? (latest.streak || 0) + 1 : 1);
+            return { ...latest, streak: count, lastDate: todayKey, wateredBy: partnerRole, updatedAt: Date.now() };
           });
+          const latest = result.snapshot.val() || {};
+          streakData = { count: latest.streak || 0, lastWateredDate: latest.lastDate || '', lastWateredBy: latest.wateredBy || 'Her' };
+          refreshStreakUI();
         } catch (err) {
           console.error('Failed to sync streak:', err);
         }
@@ -1294,6 +1340,42 @@
       await recordDailyActivity();
       showToast('Our rose has been watered for today! 🌹💧');
     };
+
+    window.addBucketItem = async function(event) {
+      event.preventDefault();
+      const input = document.getElementById('bucket-item-input');
+      const text = input.value.trim();
+      if (!text) return;
+      const item = { text, author: partnerRole, completed: false, timestamp: Date.now() };
+      try {
+        if (isCloudConnected && currentUser) await set(push(ref(db, `${legacyRoot}/bucket`)), item);
+        else bucketItems.push({ id: `local-${Date.now()}`, ...item });
+        input.value = '';
+        renderBucketList(bucketItems);
+        await recordDailyActivity();
+      } catch (err) { console.error(err); showToast('Could not add this plan.', 'error'); }
+    };
+
+    window.toggleBucketItem = async function(id, completed) {
+      const item = bucketItems.find(entry => entry.id === id);
+      try {
+        if (isCloudConnected && currentUser) await update(ref(db, `${legacyRoot}/bucket/${id}`), { completed });
+        else if (item) item.completed = completed;
+        if (completed) await recordDailyActivity();
+        renderBucketList(bucketItems);
+      } catch (err) { console.error(err); showToast('Could not update this plan.', 'error'); }
+    };
+
+    function renderBucketList(items) {
+      const list = document.getElementById('bucket-list');
+      if (!list) return;
+      list.innerHTML = items.length ? [...items].sort((a,b) => Number(a.completed)-Number(b.completed)).map(item => `
+        <label class="flex items-center gap-3 p-3.5 rounded-xl border border-warmBorder bg-espresso/60 text-sm text-cream">
+          <input type="checkbox" ${item.completed ? 'checked' : ''} onchange="toggleBucketItem('${item.id}', this.checked)" class="w-5 h-5 accent-amber-500" />
+          <span class="flex-1 ${item.completed ? 'line-through text-mutedSand' : ''}">${escapeHTML(item.text || '')}</span>
+          <span class="text-[10px] text-mutedSand">${item.author === 'Him' ? '🌿' : '🌷'}</span>
+        </label>`).join('') : '<p class="text-sm text-mutedSand text-center py-6">Your little list is waiting for its first plan 🤍</p>';
+    }
 
     // ==========================================
     // 5. SECTION RENDERERS (LETTER, SPECIALS, SCRAPBOOK)
@@ -1473,8 +1555,7 @@
 
       if (isCloudConnected && currentUser) {
         try {
-          const colRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_chapters`);
-          await addDoc(colRef, payload);
+          await set(push(ref(db, `${legacyRoot}/chapters`)), toLegacyItem('chapters', payload));
           await recordDailyActivity();
           showToast('New part sealed into Our Letter! 💌✨');
         } catch (err) {
@@ -1515,8 +1596,7 @@
 
       if (isCloudConnected && currentUser) {
         try {
-          const colRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_specials`);
-          await addDoc(colRef, payload);
+          await set(push(ref(db, `${legacyRoot}/special_memories`)), toLegacyItem('specials', payload));
           await recordDailyActivity();
           showToast('Special memory saved & synced live! ✨');
         } catch (err) {
@@ -1683,8 +1763,7 @@
 
       if (isCloudConnected && currentUser) {
         try {
-          const colRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_moments`);
-          await addDoc(colRef, payload);
+          await set(push(ref(db, `${legacyRoot}/scrapbook`)), toLegacyItem('moments', payload));
           await recordDailyActivity();
           showToast('Shared! Both of you can see & play it live ❤️');
         } catch (err) {
@@ -1733,7 +1812,10 @@
       }
       try {
         if (isCloudConnected && currentUser) {
-          await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_${collectionType}`, docId), changes);
+          const legacyChanges = collectionType === 'specials' ? { ...changes, desc: changes.description } : collectionType === 'moments' ? { caption: changes.text, ...(changes.imageData === null ? { photo: null } : {}), ...(changes.audioData === null ? { audio: null } : {}) } : changes;
+          if (collectionType === 'specials') delete legacyChanges.description;
+          if (collectionType === 'moments') { delete legacyChanges.text; delete legacyChanges.imageData; delete legacyChanges.audioData; }
+          await update(legacyItemRef(collectionType, docId), legacyChanges);
         } else {
           const idx = items.findIndex(x => x.id === docId);
           if (idx >= 0) items[idx] = { ...items[idx], ...changes };
@@ -1766,7 +1848,7 @@
 
     function handleSyncError(err) {
       console.error('Firebase sync error:', err);
-      if (err?.code === 'permission-denied') {
+      if (['permission-denied', 'PERMISSION_DENIED'].includes(err?.code)) {
         document.getElementById('sync-status-label').textContent = 'Account not on the allowlist';
         showToast('Use one of the two Google accounts approved for this couple space.', 'error');
       } else {
@@ -1784,16 +1866,16 @@
       if (item.author === partnerRole) return;
       const label = kind === 'moments' ? 'shared a new moment' : kind === 'chapters' ? 'added to your story' : 'saved a special memory';
       showToast(`${item.author || 'Your partner'} ${label} ❤️`);
-      if ('Notification' in window && Notification.permission === 'granted' && document.visibilityState === 'visible') {
-        new Notification('A new memory in Our Story 💌', { body: `${item.author || 'Your partner'} ${label}. Tap to open your shared space.` });
+      if ('Notification' in window && Notification.permission === 'granted' && document.visibilityState === 'hidden') {
+        const notification = new Notification('A new memory in Our Story 💌', { body: `${item.author || 'Your partner'} ${label}. Tap to open your shared space.` });
+        notification.onclick = () => { window.focus(); navigateToPage(kind === 'chapters' ? 'dashboard' : kind === 'specials' ? 'special' : 'scrapbook'); notification.close(); };
       }
     }
 
     window.deleteEntry = async function(collectionType, docId) {
       if (isCloudConnected && currentUser) {
         try {
-          const docRef = doc(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_${collectionType}`, docId);
-          await deleteDoc(docRef);
+          await remove(legacyItemRef(collectionType, docId));
           showToast('Removed from Our Story');
         } catch (err) {
           console.error(err);
@@ -1856,59 +1938,50 @@
       document.getElementById('dash-space-pill').textContent = `Room: ${sharedSpaceCode}`;
 
       if (hasSpaceChanged && isCloudConnected && currentUser) {
-        attachFirestoreListeners();
+        attachRealtimeListeners();
       }
       showToast(`Connected to Space: ${sharedSpaceCode} ✨`);
       navigateToPage('dashboard');
     };
 
     // ==========================================
-    // 9. REAL-TIME FIRESTORE SYNCHRONIZATION
+    // 9. REAL-TIME SYNCHRONIZATION WITH ORIGINAL DATABASE
     // ==========================================
-    function attachFirestoreListeners() {
+    function attachRealtimeListeners() {
       activeListeners.forEach(unsub => unsub());
       activeListeners = [];
-
+      knownDocumentIds = { chapters: new Set(), specials: new Set(), moments: new Set() };
+      firstSnapshotHandled = { chapters: false, specials: false, moments: false };
       if (!isCloudConnected || !currentUser) return;
 
-      const streakRef = doc(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_meta`, 'streak');
-      const unsubStreak = onSnapshot(streakRef, (snapshot) => {
-        if (snapshot.exists()) {
-          streakData = snapshot.data();
-        } else {
-          setDoc(streakRef, streakData).catch(() => {});
-        }
+      const unsubRose = onValue(ref(db, `${legacyRoot}/rose`), (snapshot) => {
+        const rose = snapshot.val() || {};
+        streakData = { count: rose.streak || 0, lastWateredDate: rose.lastDate || '', lastWateredBy: rose.wateredBy || 'Her' };
         refreshStreakUI();
       }, handleSyncError);
 
-      const chaptersRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_chapters`);
-      const unsubChapters = onSnapshot(chaptersRef, (snapshot) => {
-        const docs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        window.__ourStoryDocs = window.__ourStoryDocs || {}; window.__ourStoryDocs.chapters = docs;
-        if (firstSnapshotHandled.chapters) snapshot.docChanges().filter(c => c.type === 'added' && !knownDocumentIds.chapters.has(c.doc.id)).forEach(c => notifyPartnerActivity('chapters', { id: c.doc.id, ...c.doc.data() }));
-        docs.forEach(x => knownDocumentIds.chapters.add(x.id)); firstSnapshotHandled.chapters = true;
-        renderChapters(docs);
+      for (const type of ['chapters', 'specials', 'moments']) {
+        const unsub = onValue(ref(db, `${legacyRoot}/${legacyNodes[type]}`), (snapshot) => {
+          const raw = snapshot.val() || {};
+          const docs = Object.entries(raw).map(([id, item]) => fromLegacyItem(type, id, item || {}));
+          window.__ourStoryDocs = window.__ourStoryDocs || {};
+          window.__ourStoryDocs[type] = docs;
+          if (firstSnapshotHandled[type]) {
+            docs.filter(item => !knownDocumentIds[type].has(item.id)).forEach(item => notifyPartnerActivity(type, item));
+          }
+          knownDocumentIds[type] = new Set(docs.map(item => item.id));
+          firstSnapshotHandled[type] = true;
+          if (type === 'chapters') renderChapters(docs);
+          if (type === 'specials') renderSpecialMemories(docs);
+          if (type === 'moments') renderSpontaneousMoments(docs);
+        }, handleSyncError);
+        activeListeners.push(unsub);
+      }
+      const unsubBucket = onValue(ref(db, `${legacyRoot}/bucket`), (snapshot) => {
+        bucketItems = Object.entries(snapshot.val() || {}).map(([id, item]) => ({ id, ...item }));
+        renderBucketList(bucketItems);
       }, handleSyncError);
-
-      const specialsRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_specials`);
-      const unsubSpecials = onSnapshot(specialsRef, (snapshot) => {
-        const docs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        window.__ourStoryDocs = window.__ourStoryDocs || {}; window.__ourStoryDocs.specials = docs;
-        if (firstSnapshotHandled.specials) snapshot.docChanges().filter(c => c.type === 'added' && !knownDocumentIds.specials.has(c.doc.id)).forEach(c => notifyPartnerActivity('specials', { id: c.doc.id, ...c.doc.data() }));
-        docs.forEach(x => knownDocumentIds.specials.add(x.id)); firstSnapshotHandled.specials = true;
-        renderSpecialMemories(docs);
-      }, handleSyncError);
-
-      const momentsRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_moments`);
-      const unsubMoments = onSnapshot(momentsRef, (snapshot) => {
-        const docs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-        window.__ourStoryDocs = window.__ourStoryDocs || {}; window.__ourStoryDocs.moments = docs;
-        if (firstSnapshotHandled.moments) snapshot.docChanges().filter(c => c.type === 'added' && !knownDocumentIds.moments.has(c.doc.id)).forEach(c => notifyPartnerActivity('moments', { id: c.doc.id, ...c.doc.data() }));
-        docs.forEach(x => knownDocumentIds.moments.add(x.id)); firstSnapshotHandled.moments = true;
-        renderSpontaneousMoments(docs);
-      }, handleSyncError);
-
-      activeListeners.push(unsubStreak, unsubChapters, unsubSpecials, unsubMoments);
+      activeListeners.push(unsubRose, unsubBucket);
     }
 
     async function bootstrapApp() {
@@ -1927,7 +2000,7 @@
         if (config && config.apiKey && config.projectId) {
           const app = initializeApp(config);
           auth = getAuth(app);
-          db = getFirestore(app);
+          db = getDatabase(app);
           try {
             const redirectResult = await getRedirectResult(auth);
             currentUser = redirectResult?.user || auth.currentUser;
@@ -1940,7 +2013,8 @@
             document.getElementById('sync-status-label').textContent = 'Checking account access…';
             document.getElementById('btn-google-signin').classList.add('hidden');
             document.getElementById('signin-status').classList.add('hidden');
-            attachFirestoreListeners();
+            attachRealtimeListeners();
+            recordDailyActivity();
           } else {
             document.getElementById('sync-status-label').textContent = 'Sign in to sync';
             document.getElementById('btn-google-signin').classList.remove('hidden');
