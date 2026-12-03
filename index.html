@@ -50,6 +50,15 @@
   </script>
 
   <style>
+    @media (max-width: 640px) {
+      * { -webkit-tap-highlight-color: transparent; }
+      button, label { touch-action: manipulation; }
+      .memory-card:hover { transform: none; }
+      body { background-attachment: scroll; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }
+    }
     body {
       background-color: #120912;
       background-image:
@@ -877,6 +886,16 @@
             </p>
           </div>
 
+          <div class="rounded-2xl border border-warmBorder bg-espresso/70 p-4 space-y-2">
+            <p class="text-sm font-semibold text-cream">Connect both phones</p>
+            <p class="text-xs text-mutedSand">For GitHub Pages, paste the same Firebase web config on both phones. Get it from Firebase Console → Project settings → Your apps.</p>
+            <button type="button" onclick="configureCloudSync()" class="px-4 py-2.5 rounded-xl bg-cocoaLight border border-warmBorder text-cream text-sm font-semibold">Set up cloud sync</button>
+          </div>
+          <div class="rounded-2xl border border-warmBorder bg-espresso/70 p-4 space-y-2">
+            <p class="text-sm font-semibold text-cream">Notifications</p>
+            <p class="text-xs text-mutedSand">Receive a browser notification when your partner adds a new memory while the site is open.</p>
+            <button type="button" onclick="enableNotifications()" class="px-4 py-2.5 rounded-xl bg-cocoaLight border border-warmBorder text-amberGold text-sm font-semibold">Enable notifications 🔔</button>
+          </div>
           <button onclick="applySyncSettings()" class="w-full py-3.5 rounded-2xl bg-amberGold hover:bg-amberHover text-espresso font-bold shadow-glow transition active:scale-[0.99]">
             Save & Sync Our Space ✨
           </button>
@@ -889,14 +908,14 @@
   <!-- Footer -->
   <footer class="border-t border-warmBorder mt-12 py-7 text-center text-xs text-mutedSand space-y-1.5">
     <p class="font-serif text-base text-cream font-semibold">Our Story — A Warm Little Corner Just for Us</p>
-    <p>Every letter, memory, photo, and voice note stays saved and synced between us forever 🤍</p>
+    <p>Our shared letters and memories stay together across both phones when cloud sync is connected 🤍</p>
   </footer>
 
   <!-- Firebase & App Logic -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, doc, setDoc, addDoc, deleteDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getFirestore, doc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, collection, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     // ==========================================
     // 1. STATE & FIREBASE CONFIGURATION
@@ -907,8 +926,10 @@
     let currentUser = null;
     let isCloudConnected = false;
 
-    let partnerRole = 'Her'; // 'Her' or 'Him'
-    let sharedSpaceCode = 'our-forever-story';
+    let partnerRole = localStorage.getItem('ourStoryRole') || 'Her'; // 'Her' or 'Him'
+    let sharedSpaceCode = localStorage.getItem('ourStorySpace') || 'our-forever-story';
+    let knownDocumentIds = { chapters: new Set(), specials: new Set(), moments: new Set() };
+    let firstSnapshotHandled = { chapters: false, specials: false, moments: false };
     let activeListeners = [];
     let currentPage = 'dashboard';
 
@@ -952,8 +973,8 @@
     ];
 
     let streakData = {
-      count: 1,
-      lastWateredDate: getTodayKey(),
+      count: 0,
+      lastWateredDate: '',
       lastWateredBy: 'Her'
     };
 
@@ -1254,7 +1275,13 @@
       if (isCloudConnected && currentUser) {
         try {
           const streakRef = doc(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_meta`, 'streak');
-          await setDoc(streakRef, streakData);
+          await runTransaction(db, async (tx) => {
+            const snap = await tx.get(streakRef);
+            const latest = snap.exists() ? snap.data() : streakData;
+            const todayKey = getTodayKey(); const yesterdayKey = getYesterdayKey();
+            const count = latest.lastWateredDate === todayKey ? (latest.count || 1) : (latest.lastWateredDate === yesterdayKey ? (latest.count || 0) + 1 : 1);
+            tx.set(streakRef, { count, lastWateredDate: todayKey, lastWateredBy: partnerRole, updatedAt: Date.now() });
+          });
         } catch (err) {
           console.error('Failed to sync streak:', err);
         }
@@ -1286,6 +1313,7 @@
               <div class="flex items-center gap-2">
                 <span class="text-[11px] text-mutedSand italic">${byBadge}</span>
                 ${!isStarter ? `
+                  <button onclick="editEntry('chapters', '${chap.id}')" class="text-amberGold p-1" title="Edit chapter"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
                   <button onclick="deleteEntry('chapters', '${chap.id}')" class="text-mutedSand hover:text-terracotta p-1 transition" title="Remove paragraph">
                     <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                   </button>
@@ -1323,6 +1351,7 @@
                   ${escapeHTML(mem.date || 'Special Milestone')}
                 </span>
                 ${!isStarter ? `
+                  <button onclick="editEntry('specials', '${mem.id}')" class="text-amberGold p-1" title="Edit memory"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
                   <button onclick="deleteEntry('specials', '${mem.id}')" class="text-mutedSand hover:text-terracotta p-1 transition" title="Delete memory">
                     <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                   </button>
@@ -1378,6 +1407,7 @@
                 <span class="px-3 py-1 rounded-full text-xs font-semibold ${pillClass}">${authorLabel}</span>
                 <div class="flex items-center gap-2">
                   <span class="text-xs text-mutedSand">${formatRelativeTime(item.createdAt)}</span>
+                  <button onclick="editEntry('moments', '${item.id}')" class="text-amberGold p-1" title="Edit moment"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
                   <button onclick="deleteEntry('moments', '${item.id}')" class="text-mutedSand hover:text-terracotta p-1 transition" title="Delete moment">
                     <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                   </button>
@@ -1386,7 +1416,7 @@
 
               ${item.imageData ? `
                 <div class="overflow-hidden rounded-2xl border border-warmBorder bg-espresso">
-                  <img src="${item.imageData}" alt="Shared moment" class="w-full max-h-72 object-cover hover:scale-[1.02] transition duration-500" loading="lazy" />
+                  <img src="${item.imageData}" alt="Shared moment" class="w-full max-h-64 sm:max-h-80 object-contain mx-auto" loading="lazy" decoding="async" />
                 </div>
               ` : ''}
 
@@ -1561,7 +1591,8 @@
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         recordedChunks = [];
-        mediaRecorder = new MediaRecorder(stream);
+        const mimeType = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(type => MediaRecorder.isTypeSupported(type));
+        mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType, audioBitsPerSecond: 24000 } : undefined);
 
         mediaRecorder.ondataavailable = (e) => {
           if (e.data.size > 0) recordedChunks.push(e.data);
@@ -1592,9 +1623,9 @@
           const s = String(elapsedSeconds % 60).padStart(2, '0');
           document.getElementById('recorder-timer-display').textContent = `${m}:${s}`;
 
-          if (elapsedSeconds >= 45) {
+          if (elapsedSeconds >= 20) {
             stopVoiceRecording();
-            showToast('Voice note capped at 45s for instant cloud sync 🎙️');
+            showToast('Voice note capped at 20s for faster sharing 🎙️');
           }
         }, 1000);
       } catch (err) {
@@ -1675,6 +1706,71 @@
       publishBtn.classList.remove('opacity-60');
     };
 
+    window.editEntry = async function(collectionType, docId) {
+      const items = fallbackStore[collectionType] || [];
+      const item = items.find(x => x.id === docId);
+      // Cloud items are cached from the latest snapshot for editing.
+      const current = item || (window.__ourStoryDocs?.[collectionType] || []).find(x => x.id === docId);
+      if (!current) { showToast('This item is not ready to edit yet.', 'error'); return; }
+      let changes = {};
+      if (collectionType === 'chapters') {
+        const title = prompt('Edit heading:', current.title || ''); if (title === null) return;
+        const date = prompt('Edit date or note:', current.date || ''); if (date === null) return;
+        const body = prompt('Edit letter:', current.body || ''); if (body === null) return;
+        changes = { title: title.trim(), date: date.trim(), body: body.trim() };
+      } else if (collectionType === 'specials') {
+        const title = prompt('Edit title:', current.title || ''); if (title === null) return;
+        const date = prompt('Edit date or tag:', current.date || ''); if (date === null) return;
+        const description = prompt('Edit description:', current.description || ''); if (description === null) return;
+        changes = { title: title.trim(), date: date.trim(), description: description.trim() };
+      } else {
+        const text = prompt('Edit note text (leave blank to remove it):', current.text || ''); if (text === null) return;
+        changes = { text: text.trim() };
+        if (current.imageData && confirm('Remove the attached photo? Choose Cancel to keep it.')) changes.imageData = null;
+        if (current.audioData && confirm('Remove the voice note? Choose Cancel to keep it.')) changes.audioData = null;
+      }
+      try {
+        if (isCloudConnected && currentUser) {
+          await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_${collectionType}`, docId), changes);
+        } else {
+          const idx = items.findIndex(x => x.id === docId);
+          if (idx >= 0) items[idx] = { ...items[idx], ...changes };
+          if (collectionType === 'chapters') renderChapters(items);
+          if (collectionType === 'specials') renderSpecialMemories(items);
+          if (collectionType === 'moments') renderSpontaneousMoments(items);
+        }
+        showToast('Your changes were saved ✨');
+      } catch (err) { console.error(err); showToast('Could not save your changes.', 'error'); }
+    };
+
+    window.configureCloudSync = function() {
+      const example = '{\n  "apiKey": "...",\n  "authDomain": "your-project.firebaseapp.com",\n  "projectId": "your-project-id",\n  "appId": "..."\n}';
+      const raw = prompt('Paste your Firebase Web App config JSON. Use the same Firebase project on both phones:', localStorage.getItem('ourStoryFirebaseConfig') || example);
+      if (raw === null) return;
+      try {
+        const config = JSON.parse(raw);
+        if (!config.apiKey || !config.projectId || !config.appId) throw new Error('Missing required fields');
+        localStorage.setItem('ourStoryFirebaseConfig', JSON.stringify(config));
+        showToast('Firebase config saved. Reloading to connect both phones…');
+        setTimeout(() => location.reload(), 700);
+      } catch (e) { showToast('That config is not valid JSON or is missing apiKey, projectId, or appId.', 'error'); }
+    };
+
+    window.enableNotifications = async function() {
+      if (!('Notification' in window)) { showToast('This browser does not support notifications.', 'error'); return; }
+      const permission = await Notification.requestPermission();
+      showToast(permission === 'granted' ? 'Notifications are enabled for new memories 🔔' : 'Allow notifications in your browser settings.', permission === 'granted' ? 'success' : 'error');
+    };
+
+    function notifyPartnerActivity(kind, item) {
+      if (item.author === partnerRole) return;
+      const label = kind === 'moments' ? 'shared a new moment' : kind === 'chapters' ? 'added to your story' : 'saved a special memory';
+      showToast(`${item.author || 'Your partner'} ${label} ❤️`);
+      if ('Notification' in window && Notification.permission === 'granted' && document.visibilityState === 'visible') {
+        new Notification('A new memory in Our Story 💌', { body: `${item.author || 'Your partner'} ${label}. Tap to open your shared space.` });
+      }
+    }
+
     window.deleteEntry = async function(collectionType, docId) {
       if (isCloudConnected && currentUser) {
         try {
@@ -1699,6 +1795,7 @@
     // ==========================================
     window.selectPartnerRole = function(role) {
       partnerRole = role;
+      localStorage.setItem('ourStoryRole', role);
       updatePartnerUI();
     };
 
@@ -1735,6 +1832,7 @@
       const nextSpace = sanitized || 'our-forever-story';
       const hasSpaceChanged = nextSpace !== sharedSpaceCode;
       sharedSpaceCode = nextSpace;
+      localStorage.setItem('ourStorySpace', sharedSpaceCode);
 
       updatePartnerUI();
       document.getElementById('dash-space-pill').textContent = `Room: ${sharedSpaceCode}`;
@@ -1768,18 +1866,27 @@
       const chaptersRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_chapters`);
       const unsubChapters = onSnapshot(chaptersRef, (snapshot) => {
         const docs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        window.__ourStoryDocs = window.__ourStoryDocs || {}; window.__ourStoryDocs.chapters = docs;
+        if (firstSnapshotHandled.chapters) snapshot.docChanges().filter(c => c.type === 'added' && !knownDocumentIds.chapters.has(c.doc.id)).forEach(c => notifyPartnerActivity('chapters', { id: c.doc.id, ...c.doc.data() }));
+        docs.forEach(x => knownDocumentIds.chapters.add(x.id)); firstSnapshotHandled.chapters = true;
         renderChapters(docs);
       }, (err) => console.error('Chapters listener error:', err));
 
       const specialsRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_specials`);
       const unsubSpecials = onSnapshot(specialsRef, (snapshot) => {
         const docs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        window.__ourStoryDocs = window.__ourStoryDocs || {}; window.__ourStoryDocs.specials = docs;
+        if (firstSnapshotHandled.specials) snapshot.docChanges().filter(c => c.type === 'added' && !knownDocumentIds.specials.has(c.doc.id)).forEach(c => notifyPartnerActivity('specials', { id: c.doc.id, ...c.doc.data() }));
+        docs.forEach(x => knownDocumentIds.specials.add(x.id)); firstSnapshotHandled.specials = true;
         renderSpecialMemories(docs);
       }, (err) => console.error('Specials listener error:', err));
 
       const momentsRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_moments`);
       const unsubMoments = onSnapshot(momentsRef, (snapshot) => {
         const docs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        window.__ourStoryDocs = window.__ourStoryDocs || {}; window.__ourStoryDocs.moments = docs;
+        if (firstSnapshotHandled.moments) snapshot.docChanges().filter(c => c.type === 'added' && !knownDocumentIds.moments.has(c.doc.id)).forEach(c => notifyPartnerActivity('moments', { id: c.doc.id, ...c.doc.data() }));
+        docs.forEach(x => knownDocumentIds.moments.add(x.id)); firstSnapshotHandled.moments = true;
         renderSpontaneousMoments(docs);
       }, (err) => console.error('Moments listener error:', err));
 
@@ -1790,13 +1897,16 @@
       generateSplashSparkles();
       lucide.createIcons();
       refreshStreakUI();
+      document.getElementById('space-code-input').value = sharedSpaceCode;
+      updatePartnerUI();
       renderChapters(fallbackStore.chapters);
       renderSpecialMemories(fallbackStore.specials);
       renderSpontaneousMoments(fallbackStore.moments);
 
       try {
-        if (typeof __firebase_config !== 'undefined' && __firebase_config) {
-          const config = JSON.parse(__firebase_config);
+        const savedConfig = localStorage.getItem('ourStoryFirebaseConfig');
+        const config = savedConfig ? JSON.parse(savedConfig) : ((typeof __firebase_config !== 'undefined' && __firebase_config) ? JSON.parse(__firebase_config) : null);
+        if (config && config.apiKey && config.projectId) {
           const app = initializeApp(config);
           auth = getAuth(app);
           db = getFirestore(app);
@@ -1814,7 +1924,7 @@
             attachFirestoreListeners();
           }
         } else {
-          document.getElementById('sync-status-label').textContent = 'Local Preview';
+          document.getElementById('sync-status-label').textContent = 'Cloud setup needed';
         }
       } catch (err) {
         console.error('Firebase initialization failed:', err);
