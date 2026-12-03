@@ -247,11 +247,13 @@
         </p>
       </div>
 
-      <div class="pt-4">
+      <div class="pt-4 space-y-3">
         <div class="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-full bg-cocoa/90 border border-amberGold/45 text-amberGold text-xs sm:text-sm font-semibold tracking-wide shadow-glow animate-pulse">
           <i data-lucide="sparkles" class="w-4 h-4"></i>
           <span>Touch anywhere to open our world</span>
         </div>
+        <div><button id="btn-google-signin" class="hidden px-5 py-3 rounded-full bg-amberGold text-espresso text-sm font-bold shadow-glow" onclick="event.stopPropagation(); window.signInWithGoogle()">Sign in with Google to sync 💞</button></div>
+        <p id="signin-status" class="hidden text-xs text-mutedSand">Sign in with one of your two approved Google accounts to open shared memories.</p>
       </div>
     </div>
   </div>
@@ -914,7 +916,7 @@
   <!-- Firebase & App Logic -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-    import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getAuth, GoogleAuthProvider, signInWithRedirect, getRedirectResult } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
     import { getFirestore, doc, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, collection, runTransaction } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     // ==========================================
@@ -1756,6 +1758,22 @@
       } catch (e) { showToast('That config is not valid JSON or is missing apiKey, projectId, or appId.', 'error'); }
     };
 
+    window.signInWithGoogle = async function() {
+      if (!auth) { showToast('Set up Firebase on this device first.', 'error'); return; }
+      try { await signInWithRedirect(auth, new GoogleAuthProvider()); }
+      catch (err) { console.error('Google sign-in failed:', err); showToast('Could not start Google sign-in. Try again.', 'error'); }
+    };
+
+    function handleSyncError(err) {
+      console.error('Firebase sync error:', err);
+      if (err?.code === 'permission-denied') {
+        document.getElementById('sync-status-label').textContent = 'Account not on the allowlist';
+        showToast('Use one of the two Google accounts approved for this couple space.', 'error');
+      } else {
+        document.getElementById('sync-status-label').textContent = 'Sync unavailable';
+      }
+    }
+
     window.enableNotifications = async function() {
       if (!('Notification' in window)) { showToast('This browser does not support notifications.', 'error'); return; }
       const permission = await Notification.requestPermission();
@@ -1861,7 +1879,7 @@
           setDoc(streakRef, streakData).catch(() => {});
         }
         refreshStreakUI();
-      }, (err) => console.error('Streak listener error:', err));
+      }, handleSyncError);
 
       const chaptersRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_chapters`);
       const unsubChapters = onSnapshot(chaptersRef, (snapshot) => {
@@ -1870,7 +1888,7 @@
         if (firstSnapshotHandled.chapters) snapshot.docChanges().filter(c => c.type === 'added' && !knownDocumentIds.chapters.has(c.doc.id)).forEach(c => notifyPartnerActivity('chapters', { id: c.doc.id, ...c.doc.data() }));
         docs.forEach(x => knownDocumentIds.chapters.add(x.id)); firstSnapshotHandled.chapters = true;
         renderChapters(docs);
-      }, (err) => console.error('Chapters listener error:', err));
+      }, handleSyncError);
 
       const specialsRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_specials`);
       const unsubSpecials = onSnapshot(specialsRef, (snapshot) => {
@@ -1879,7 +1897,7 @@
         if (firstSnapshotHandled.specials) snapshot.docChanges().filter(c => c.type === 'added' && !knownDocumentIds.specials.has(c.doc.id)).forEach(c => notifyPartnerActivity('specials', { id: c.doc.id, ...c.doc.data() }));
         docs.forEach(x => knownDocumentIds.specials.add(x.id)); firstSnapshotHandled.specials = true;
         renderSpecialMemories(docs);
-      }, (err) => console.error('Specials listener error:', err));
+      }, handleSyncError);
 
       const momentsRef = collection(db, 'artifacts', appId, 'public', 'data', `space_${sharedSpaceCode}_moments`);
       const unsubMoments = onSnapshot(momentsRef, (snapshot) => {
@@ -1888,7 +1906,7 @@
         if (firstSnapshotHandled.moments) snapshot.docChanges().filter(c => c.type === 'added' && !knownDocumentIds.moments.has(c.doc.id)).forEach(c => notifyPartnerActivity('moments', { id: c.doc.id, ...c.doc.data() }));
         docs.forEach(x => knownDocumentIds.moments.add(x.id)); firstSnapshotHandled.moments = true;
         renderSpontaneousMoments(docs);
-      }, (err) => console.error('Moments listener error:', err));
+      }, handleSyncError);
 
       activeListeners.push(unsubStreak, unsubChapters, unsubSpecials, unsubMoments);
     }
@@ -1910,18 +1928,23 @@
           const app = initializeApp(config);
           auth = getAuth(app);
           db = getFirestore(app);
-
-          if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-            await signInWithCustomToken(auth, __initial_auth_token);
-          } else {
-            await signInAnonymously(auth);
+          try {
+            const redirectResult = await getRedirectResult(auth);
+            currentUser = redirectResult?.user || auth.currentUser;
+          } catch (authError) {
+            console.error('Google sign-in result error:', authError);
           }
 
-          currentUser = auth.currentUser;
           if (currentUser) {
             isCloudConnected = true;
-            document.getElementById('sync-status-label').textContent = 'Synced Live';
+            document.getElementById('sync-status-label').textContent = 'Checking account access…';
+            document.getElementById('btn-google-signin').classList.add('hidden');
+            document.getElementById('signin-status').classList.add('hidden');
             attachFirestoreListeners();
+          } else {
+            document.getElementById('sync-status-label').textContent = 'Sign in to sync';
+            document.getElementById('btn-google-signin').classList.remove('hidden');
+            document.getElementById('signin-status').classList.remove('hidden');
           }
         } else {
           document.getElementById('sync-status-label').textContent = 'Cloud setup needed';
